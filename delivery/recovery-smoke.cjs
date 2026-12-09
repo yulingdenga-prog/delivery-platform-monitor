@@ -1,0 +1,38 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{app}=require('electron'),XLSX=require('xlsx');
+const {dayCN}=require('./orders.cjs');
+async function run({win,qa,handle}){
+ const js=s=>win.webContents.executeJavaScript(s),wait=async fn=>{for(let i=0;i<240;i++){if(await fn())return;await new Promise(r=>setTimeout(r,100))}throw Error('异常补录验收超时')};
+ const day=dayCN(),shops={meituan:'演示餐厅(示例门店)',taobao:'演示餐厅(示例门店)',jd:'演示餐厅（示例门店）'};
+ await wait(()=>js("!!document.getElementById('orders')"));
+ await handle('batch:start',{day,shops});await wait(async()=>!(await handle('batch:state',{})).busy);
+ const batch=await handle('batch:state',{});assert.equal(batch.status,'partial',JSON.stringify(batch));assert.deepEqual(batch.rows.map(x=>x.status),['partial','done','done']);assert.deepEqual(batch.rows.map(x=>x.orders),[2,3,3]);assert(batch.rows.every(x=>fs.existsSync(x.file)));
+ assert.deepEqual((await handle('orders:state',{platform:'taobao',store:shops.taobao,day})).summary.orders.map(x=>x.serial),[26,25,24]);
+ assert.deepEqual((await handle('orders:state',{platform:'jd',store:shops.jd,day})).summary.orders.map(x=>x.serial),[3,2,1]);
+ const scope={platform:'meituan',store:shops.meituan,day};let state=await handle('orders:state',scope);
+ assert.equal(state.issues.length,1);assert.equal(state.issues[0].serial,102);assert.equal(state.issues[0].expectedKinds,2);assert.match(state.issues[0].reason,/只读到 1 行/);
+ assert.equal(state.audit.expected,3);assert.equal(state.audit.captured,2);assert.equal(state.audit.difference,1);assert.equal(batch.rows[0].expected,3);assert.equal(batch.rows[0].difference,1);
+ assert.equal(state.watch.status,'partial');
+ const diagnostic=await handle('browser:diagnostic',{}),pending=diagnostic.orderCollection.find(x=>x.platform==='meituan').pending[0];assert.equal(pending.readKinds,1);assert(!('id' in pending));assert(!('products' in pending));
+ let book=XLSX.readFile(batch.rows[0].file);assert(book.Sheets['待补齐订单']);
+ const files=await handle('reports:list',{}),merged=await handle('reports:export',{ids:files.files.map(x=>x.id)});
+ const overview=XLSX.utils.sheet_to_json(XLSX.readFile(merged).Sheets['汇总'],{header:1});assert.equal(overview.at(-1)[3],8);assert.match(overview.at(-1)[9],/1 笔商品未读全/);
+ await js("document.getElementById('orders').click()");await wait(()=>js("!!document.querySelector('[data-repair]')"));
+ await js("document.querySelector('[data-repair]').closest('details').open=true;document.querySelector('[data-repair]').click()");await wait(()=>js("!!document.getElementById('repair-form')"));
+ await js("document.getElementById('repair-form').scrollIntoView({block:'start'});new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))");
+ assert(await js("document.getElementById('order-store').disabled"));
+ await fs.promises.writeFile(path.join(qa,'manual-repair.png'),(await win.webContents.capturePage()).toPNG());
+ await js("let lines=document.querySelectorAll('.repair-product');lines[1].querySelector('.repair-name').value='叉烧饭';lines[1].querySelector('.repair-qty').value='2';lines[1].querySelector('.repair-price').value='43';document.getElementById('repair-form').requestSubmit()");
+ await wait(()=>js("document.getElementById('repair-error')?.textContent.includes('总数量应为 2')"));
+ assert.equal((await handle('orders:state',scope)).issues.length,1);
+ await js("document.querySelectorAll('.repair-product')[1].querySelector('.repair-qty').value='1';document.getElementById('repair-form').requestSubmit()");
+ await wait(()=>js("!document.getElementById('repair-form')&&document.querySelector('.orders-table')?.innerText.includes('人工补录')"));
+ state=await handle('orders:state',scope);assert.equal(state.issues.length,0);assert.equal(state.summary.total,3);assert.equal(state.summary.orders[1].label,'美团第102单');assert(state.summary.orders[1].manual);assert.equal(state.summary.orders[1].income,5284);
+ assert.equal(state.audit.difference,0);assert.equal(state.audit.status,'matched');
+ assert.equal(state.watch.status,'done');
+ await handle('orders:export',scope);book=XLSX.readFile(batch.rows[0].file);assert(!book.Sheets['待补齐订单']);assert.equal(XLSX.utils.sheet_to_json(book.Sheets['整单核算'],{header:1})[1][0],'美团第103单');
+ await handle('batch:start',{day,shops});await wait(async()=>!(await handle('batch:state',{})).busy);
+ const retry=await handle('batch:state',{});assert.equal(retry.status,'done',JSON.stringify(retry));assert.deepEqual(retry.rows.map(x=>x.orders),[3,3,3]);
+ await fs.promises.writeFile(path.join(qa,'repaired-orders.png'),(await win.webContents.capturePage()).toPNG());
+ fs.writeFileSync(path.join(qa,'result.json'),JSON.stringify({ok:true,version:app.getVersion(),incompleteOrderIsolated:true,threePlatformExports:true,partialMergeMarked:true,manualFormVerified:true,badQuantityRejected:true,manualRepairSurvivesRetry:true,platformDailySequence:true,webTotal:3,capturedBeforeRepair:2,differenceBeforeRepair:1,capturedAfterRepair:3,differenceAfterRepair:0,ordersAfterRepair:[3,3,3],realAccountsUsed:false},null,2));win.close();
+}
+module.exports={run};

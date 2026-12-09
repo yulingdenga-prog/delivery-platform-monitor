@@ -1,0 +1,46 @@
+{
+  "name": "delivery-platform-monitor",
+  "version": "0.3.16",
+  "private": true,
+  "description": "外卖订单采集与经营数据工作台",
+  "main": "delivery/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test delivery-tests/*.test.cjs",
+    "package": "electron-builder --win --x64 --dir && node scripts/brand-launcher.cjs"
+  },
+  "dependencies": {
+    "jszip": "3.10.2",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "electron": "44.7.0",
+    "electron-builder": "^26.0.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.0.0"
+  },
+  "build": {
+    "appId": "io.github.yulingdenga-prog.deliverymonitor",
+    "productName": "外卖平台监控",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "delivery/**/*",
+      "package.json"
+    ],
+    "win": {
+      "signExecutable": false,
+      "signAndEditExecutable": false,
+      "icon": "delivery/icon.ico"
+    },
+    "asar": true,
+    "electronDist": "node_modules/electron/dist"
+  },
+  "author": "Delivery Platform Monitor",
+  "engines": {
+    "node": ">=24"
+  }
+}

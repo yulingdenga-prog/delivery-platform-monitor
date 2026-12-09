@@ -1,0 +1,45 @@
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/THIRD_PARTY_NOTICES.md
+!/package.json
+!/package-lock.json
+!/delivery/
+/delivery/*
+!/delivery/*.cjs
+!/delivery/index.html
+!/delivery/style.css
+!/delivery/ui.js
+!/delivery/icon.png
+!/delivery/icon.ico
+!/delivery-tests/
+/delivery-tests/*
+!/delivery-tests/*.test.cjs
+!/scripts/
+/scripts/*
+!/scripts/brand-launcher.cjs
+!/docs/
+/docs/*
+!/docs/screenshots/
+/docs/screenshots/*
+!/docs/screenshots/*.png
+
+**/.env*
+**/.git-credentials
+**/auth.json
+**/credentials.json
+**/Cookies*
+**/Login Data*
+**/Local Storage/
+**/Session Storage/
+**/IndexedDB/
+**/Partitions/
+**/*.sqlite*
+**/*.db
+**/*.db-*
+**/*.log
+**/*.pem
+**/*.key
+**/*.pfx
+**/node_modules/

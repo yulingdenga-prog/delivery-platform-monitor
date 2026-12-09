@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:">
+ <title>外卖平台监控</title>
+ <link rel="stylesheet" href="style.css">
+</head>
+<body>
+ <aside id="sidebar" aria-label="侧边栏">
+  <div class="sidebar-toolbar">
+   <button id="sidebar-toggle" type="button" aria-controls="sidebar-controls" aria-expanded="false" aria-label="展开侧栏" title="展开侧栏"><span aria-hidden="true">☰</span></button>
+   <button id="sidebar-pin" type="button" aria-pressed="false" hidden>固定侧栏</button>
+  </div>
+  <div id="sidebar-controls" hidden>
+   <div class="brand"><img src="icon.png" class="mark" alt=""><div><strong>外卖平台监控</strong><small>外卖经营工作台</small></div></div>
+   <label class="branch-picker">当前门店<select id="branch-picker" aria-label="切换门店"></select></label>
+   <div id="sidebar-notice"></div>
+   <p class="nav-label">平台后台</p>
+   <nav id="platforms" aria-label="平台后台"></nav>
+   <section id="platform-actions" aria-label="当前平台" hidden>
+    <div id="batch-progress" role="status" hidden><p id="batch-progress-message"></p><button id="batch-progress-stop" type="button">停止一键采集</button></div>
+    <nav aria-label="采集当前平台">
+     <button class="primary" id="start-orders" type="button" hidden><span class="nav-icon">单</span> 采集今日订单</button>
+    </nav>
+    <p id="browser-state" role="status" hidden></p>
+    <div class="browser-top" aria-label="网页导航">
+     <button type="button" id="back" title="返回上一页" aria-label="返回上一页">←</button>
+     <button type="button" id="reload" title="刷新页面" aria-label="刷新页面">↻</button>
+     <button type="button" id="home">平台入口</button>
+    </div>
+    <details class="browser-tools">
+     <summary>网址与诊断</summary>
+     <form id="address-form"><input id="address" type="text" spellcheck="false" aria-label="商家后台网址" placeholder="商家后台网址"><button>打开</button></form>
+     <button id="browser-diagnostic" type="button" title="导出网页错误和进程内存占用，不含账号、Cookie或网址参数">网页诊断</button>
+    </details>
+   </section>
+   <p class="nav-label">数据工作台</p>
+   <nav aria-label="数据工作台">
+    <button id="batch"><span class="nav-icon">采</span> 一键采集</button>
+    <button id="branches"><span class="nav-icon">店</span> 门店与登录</button>
+    <button id="report"><span class="nav-icon">▥</span> 每日汇总</button>
+    <button id="orders"><span class="nav-icon">单</span> 订单与毛利</button>
+    <button id="costs"><span class="nav-icon">¥</span> 商品成本设置</button>
+   </nav>
+   <nav class="bottom-nav" aria-label="软件设置"><button id="settings"><span class="nav-icon">⚙</span> 设置</button></nav>
+   <div class="footer"><span class="dot"></span> 本机存储 <span id="version"></span></div>
+  </div>
+ </aside>
+ <main>
+  <header id="workspace-header"><h1 id="heading">平台后台</h1></header>
+  <div id="notice" role="status" hidden></div>
+  <section class="browser" id="browser" hidden>
+   <div id="host" aria-label="平台网页">
+    <div id="parked-page" class="parked-page" hidden>
+     <p id="parked-message"></p>
+     <button id="reopen-page" type="button" class="primary">重新打开网页</button>
+    </div>
+   </div>
+  </section>
+  <section class="workspace" id="workspace" hidden></section>
+ </main>
+ <script src="ui.js"></script>
+</body>
+</html>
