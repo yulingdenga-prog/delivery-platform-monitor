@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id),host=$('host');
 const esc=v=>String(v??'').replace(/[<>&"']/g,s=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[s]));
 let data,screen='welcome',current=null,reportRequest=0;
+let loginPending=false;
 const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date());
 const fmt=at=>new Date(at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
 const title=id=>data?.platforms.find(p=>p.id===id)?.name||id;
@@ -78,14 +79,19 @@ function paintBrowser(s){
  for(const id of ['home','reload','address'])$(id).disabled=batchViewing;
  $('address-form').querySelector('button').disabled=batchViewing;
  $('start-orders').hidden=false;
- $('start-orders').disabled=batchViewing||s.parked||s.loading||!!s.error;
+ $('start-orders').disabled=batchViewing||s.parked||s.loading||!!s.error||s.loginRequired;
+ const loginTools=$('login-tools');
+ loginTools.hidden=!s.supportedLogin;
+ if(prior?.id!==s.id||prior.branchId!==s.branchId||!s.supportedLogin)loginTools.open=false;
+ $('fill-login').hidden=!s.savedLogin;
+ for(const id of ['fill-login','save-login'])$(id).disabled=batchViewing||loginPending||s.loading||!!s.error;
  host.classList.toggle('is-parked',Boolean(s.parked));
  $('parked-page').hidden=!s.parked;
  $('parked-message').textContent=s.parkedReason||'点击下方按钮打开当前平台网页。';
  $('home').textContent=s.id==='meituan'?'经营页':'平台入口';
  const orderHint=s.id==='taobao'?'订单查询页选好今天和全部订单，点击「采集今日订单」。':'先在平台选好门店，进入「订单管理 → 全部订单」并选今天，点击「采集今日订单」。';
  $('start-orders').title=orderHint;
- const status=s.parked?'平台网页未加载':s.error||(s.loading?'正在加载网页…':'');
+ const status=s.parked?'平台网页未加载':s.error||(s.loading?'正在加载网页…':s.loginRequired?'平台需要登录，请在右侧网页操作。':'');
  $('browser-state').textContent=status;
  $('browser-state').hidden=!status;
 }
@@ -118,11 +124,29 @@ function branchesBoard(){
  const state=data.branches,currentBranch=state.branches.find(b=>b.id===state.selected);
  const options=id=>state.brands.map(b=>'<option value="'+esc(b.id)+'" '+(b.id===id?'selected':'')+'>'+esc(b.name)+'</option>').join('');
  const branchOptions=state.branches.map(b=>'<option value="'+esc(b.id)+'">'+esc(b.name)+'</option>').join('');
- $('workspace').innerHTML='<section class="card"><h2>品牌管理</h2><p>先添加品牌，再为门店选择所属品牌。不同品牌各自保存商品成本，同品牌的门店共用本品牌成本。</p><form id="brand-add-form"><div class="form-row"><label>品牌名称<input id="brand-name" maxlength="120" placeholder="例如：示例餐饮" required></label></div><button id="brand-add">添加品牌</button></form><p>已有品牌：'+state.brands.map(b=>esc(b.name)).join('、')+'</p></section>'+
+ $('workspace').innerHTML='<section class="card"><h2>账号记忆</h2><p>「'+esc(currentBranch.name)+'」的账号按平台保存在本机。登录后可选择保存，下次打开登录页会填入对应账号。</p><ul id="saved-logins"></ul></section>'+
+  '<section class="card"><h2>品牌管理</h2><p>先添加品牌，再为门店选择所属品牌。不同品牌各自保存商品成本，同品牌的门店共用本品牌成本。</p><form id="brand-add-form"><div class="form-row"><label>品牌名称<input id="brand-name" maxlength="120" placeholder="例如：示例餐饮" required></label></div><button id="brand-add">添加品牌</button></form><p>已有品牌：'+state.brands.map(b=>esc(b.name)).join('、')+'</p></section>'+
   '<section class="card"><h2>添加分店</h2><p>每个门店分别保存三个平台的登录状态。换店会暂停采集并释放上一家店的网页。</p><form id="branch-add-form"><div class="form-row"><label>所属品牌<select id="branch-brand">'+options(currentBranch.brandId)+'</select></label><label>门店名称<input id="branch-name" maxlength="120" placeholder="例如：示例餐厅一店" required></label></div><button class="primary" id="branch-add">添加并切换门店</button></form></section>'+
   '<section class="card"><h2>已添加门店</h2><p>选好左侧门店，再打开对应平台登录。修改品牌不会清除门店登录。</p><div class="table-wrap"><table><thead><tr><th>门店名称</th><th>所属品牌</th><th>已核对的美团门店</th><th>操作</th></tr></thead><tbody>'+state.branches.map(b=>'<tr><td>'+esc(b.name)+'</td><td>'+esc(state.brands.find(x=>x.id===b.brandId).name)+'</td><td>'+esc(b.shops.meituan||'首次采集时核对')+'</td><td><button data-branch="'+esc(b.id)+'" '+(b.id===state.selected?'disabled':'')+'>'+(b.id===state.selected?'当前门店':'切换门店')+'</button> <button data-rename="'+esc(b.id)+'">修改名称</button></td></tr>').join('')+'</tbody></table></div></section>'+
   '<section class="card"><h2>设置门店品牌</h2><p>暂停采集后修改，已有订单将按所选品牌的成本重新计算。</p><form id="branch-brand-form"><div class="form-row"><label>门店<select id="branch-brand-id">'+branchOptions+'</select></label><label>所属品牌<select id="branch-brand-value">'+options(currentBranch.brandId)+'</select></label></div><button id="branch-brand-save">保存品牌</button></form></section>'+
   '<section class="card"><h2>修改门店显示名称</h2><form id="branch-rename-form"><div class="form-row"><label>门店<select id="branch-edit-id">'+branchOptions+'</select></label><label>新的名称<input id="branch-edit-name" maxlength="120" required></label></div><button>保存名称</button></form></section>';
+ const savedLogins=$('saved-logins');
+ void call('login:list').then(rows=>{
+  if(!savedLogins.isConnected||screen!=='branches'||data.branches.selected!==state.selected)return;
+  savedLogins.innerHTML=rows.map(({id,accounts,unreadable})=>{
+   const label='<strong>'+esc(title(id))+'</strong>';
+   if(!accounts.length)return '<li>'+label+'<span>'+(unreadable?'无法读取账号记录':'未保存')+'</span>'+(unreadable?' <button type="button" data-forget-login="'+esc(id)+'">移除记录</button>':'')+'</li>';
+   return accounts.map(account=>'<li>'+label+'<span class="saved-account">'+esc(account.account)+'</span> <button type="button" data-forget-login="'+esc(id)+'" data-login-id="'+esc(account.id)+'">移除</button></li>').join('');
+  }).join('');
+  for(const button of savedLogins.querySelectorAll('[data-forget-login]'))button.onclick=async()=>{
+   button.disabled=true;
+   try{
+    if(await call('login:forget',{branchId:state.selected,platform:button.dataset.forgetLogin,id:button.dataset.loginId})&&screen==='branches'&&data.branches.selected===state.selected){
+     branchesBoard();notice('已移除'+title(button.dataset.forgetLogin)+'的账号记忆。');
+    }
+   }catch(e){fail(e)}finally{button.disabled=false}
+  };
+ }).catch(fail);
  const refresh=async(action,args,message,button)=>{button.disabled=true;try{paintBranches(await call(action,args));branchesBoard();notice(message)}catch(e){fail(e);button.disabled=false}};
  $('brand-add-form').onsubmit=e=>{e.preventDefault();void refresh('brands:add',{name:$('brand-name').value},'品牌已添加，可为门店选择。',$('brand-add'))};
  $('branch-add-form').onsubmit=async e=>{e.preventDefault();const button=$('branch-add');button.disabled=true;await changeBranch('branches:add',{name:$('branch-name').value,brandId:$('branch-brand').value});if(button.isConnected)button.disabled=false};
@@ -498,6 +522,16 @@ async function costsBoard(){
 
 
 $('branch-picker').onchange=()=>changeBranch('branches:select',{id:$('branch-picker').value});
+async function useLoginMemory(action,message){
+ if(loginPending||!current?.supportedLogin)return;
+ const {branchId,id:platform}=current;
+ loginPending=true;paintBrowser(current);notice();
+ try{
+  if(await call(action,{branchId,platform})&&current?.branchId===branchId&&current.id===platform)notice(message);
+ }catch(e){fail(e)}finally{loginPending=false;paintBrowser(current)}
+}
+$('save-login').onclick=()=>useLoginMemory('login:save','已在本机记住账号密码。');
+$('fill-login').onclick=()=>useLoginMemory('login:fill','已填入账号密码，请在右侧网页登录。');
 $('browser-diagnostic').onclick=()=>call('browser:diagnostic').then(saved=>{if(saved)notice('已导出脱敏网页诊断。')}).catch(fail);
 $('branches').onclick=()=>{notice();branchesBoard()};
 $('start-orders').onclick=()=>{orderScope={platform:current?.id,day:today()};orderSetup()};

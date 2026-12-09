@@ -1,4 +1,4 @@
-const {app,BrowserWindow,WebContentsView,session,ipcMain,dialog,net,shell}=require('electron');
+const {app,BrowserWindow,WebContentsView,session,ipcMain,dialog,net,shell,safeStorage}=require('electron');
 const fs=require('node:fs'),path=require('node:path'),{pathToFileURL}=require('node:url'),{Worker}=require('node:worker_threads');
 const {platforms,safeUrl}=require('./platforms.cjs');
 const {Orders,validDay,validShop,dayCN}=require('./orders.cjs'),{OrderWatch}=require('./order-watch.cjs'),{domScript}=require('./order-dom.cjs');
@@ -9,7 +9,11 @@ const {OrderFiles}=require('./order-files.cjs');
 const {PlatformBatch}=require('./platform-batch.cjs'),{prepareScript}=require('./batch-prepare.cjs');
 const {allowedNavigation,allowedStorage,compatibleUserAgent,reportingFilter,isTaobaoReporting,taobaoReportingBackoff}=require('./browser-policy.cjs');
 const {reportingScript}=require('./taobao-performance.cjs');
+const {LoginMemory,loginPage,loginScript}=require('./login-memory.cjs');
+const {LoginAssistant}=require('./login-assistant.cjs');
+const {SessionCheckpoints}=require('./session-checkpoints.cjs');
 const qa=process.argv.includes('--delivery-smoke')&&process.env.DELIVERY_SMOKE_DIR;
+const loginQA=qa&&process.env.DELIVERY_LOGIN_QA==='1';
 app.setName('外卖平台监控');
 const portableData=path.join(path.dirname(app.getPath('exe')),'DeliveryPlatformMonitor-data');
 app.setPath('userData',qa?path.join(qa,'isolated-user'):fs.existsSync(portableData)?portableData:path.join(app.getPath('appData'),'DeliveryPlatformMonitor'));
@@ -19,7 +23,8 @@ app.on('web-contents-created',(_event,contents)=>{
 });
 let win,active=null,bounds=null,closing=false,closeReady=false;
 let merchantPointerSource=null;
-let orderDb,branches,orderFiles,branchSwitch=false,watch=null,watchStarting=false,watchStatus={status:'idle'},orderCache=null;
+let orderDb,branches,orderFiles,loginMemory,loginAssistant,branchSwitch=false,watch=null,watchStarting=false,watchStatus={status:'idle'},orderCache=null;
+const sessionCheckpoints=new SessionCheckpoints();
 let parkedReason='',resourceTimer,lastMemoryRelease=null;
 let batchJob=null;
 const batchRunning=()=>!!batchJob&&!batchJob.settled;
@@ -29,6 +34,12 @@ const orderPlatform=p=>Object.hasOwn(orderAdapters,p)?p:'meituan';
 const platformName=p=>p==='meituan'?'美团':platforms.find(item=>item.id===p).name;
 const jdVerification=url=>url.startsWith('https://cfe.m.jd.com/privatedomain/risk_handler/');
 const jdVerificationMessage='京东要求安全验证。请回京东网页完成验证，重新进入「全部订单」后再开始采集。已保存的订单会保留。';
+const loginMessage='平台要求重新登录。请在该平台登录当前门店后继续采集。';
+function requiresLogin(platform,raw){
+ if(loginPage(platform,raw))return true;
+ const url=safeUrl(raw,platforms.find(p=>p.id===platform));
+ return !!url&&(/^(?:login|passport|epassport)\./.test(url.hostname)||/\/login(?:\/|$)/.test(url.pathname));
+}
 const dirty=new Map(),markDirty=scope=>dirty.set(JSON.stringify([orderPlatform(scope.platform),scope.store,scope.day]),scope);
 const platformDbNames={meituan:'美团订单.sqlite3',taobao:'淘宝订单.sqlite3',jd:'京东订单.sqlite3'};
 const orderFile=(platform='meituan')=>path.join(app.getPath('userData'),platformDbNames[platform]);
@@ -144,6 +155,7 @@ async function startOrders(args,{once=false,check=()=>{}}={}){
  if(!validShop(store)||args.confirmed!==true)throw Error('请核对'+platformName(platform)+'网页顶部的完整店名，并确认只筛选了所选日期的全部订单。');
  if(!t&&active===platform&&parkedReason)throw Error('网页已释放。请返回平台重新打开网页，核对日期和筛选后再采集。');
  if(platform==='jd'&&t&&jdVerification(t.view.webContents.getURL()))throw Error(jdVerificationMessage);
+ if(t&&requiresLogin(platform,t.view.webContents.getURL()))throw Error(loginMessage);
  if(!t||t.loading||active!==platform)throw Error('请先打开'+platformName(platform)+'订单列表。');
  if(watch&&!watch.stopped&&(!replace||watch.replace))throw Error('已经在采集，请先停止当前任务。');
  const wc=t.view.webContents,url=wc.getURL(),rev=t.revision;
@@ -189,6 +201,7 @@ async function startOrders(args,{once=false,check=()=>{}}={}){
   alive:()=>{
    if(wc.isDestroyed())return false;
    if(platform==='jd'&&jdVerification(wc.getURL()))throw Error(jdVerificationMessage);
+   if(requiresLogin(platform,wc.getURL()))throw Error(loginMessage);
    return branches.current().id===branchId&&active===platform&&!frame.detached&&wc.getURL()===url&&frame.url===frameUrl&&t.revision===rev&&(qa||dayCN()===startedDay);
   },
   notify:s=>{
@@ -201,7 +214,7 @@ async function startOrders(args,{once=false,check=()=>{}}={}){
  if(!replace&&db.head(store,day)!==null)markDirty(scope);
  watch.set(replace?'rebuilding':'backfill',replace?'正在准备重新采集，原订单仍可查看。':'正在准备订单采集…');void watch.loop();return scope;
 }
-const views=new Map(),fixtureSessions=new WeakSet(),recentPages=new Map(),sessionWrites=new Set();
+const views=new Map(),fixtureSessions=new WeakSet(),recentPages=new Map();
 const index=path.join(__dirname,'index.html'),entry=pathToFileURL(index).href;
 const source=p=>views.get(p.id);
 const fixtureOrigin='https://fixture.jddj.com';
@@ -209,9 +222,12 @@ const publish=()=>{if(win&&!win.isDestroyed())win.webContents.send('delivery:upd
 function browserState(){
  if(!active)return null;
  const t=views.get(active);
+ const url=t&&!t.view.webContents.isDestroyed()?t.view.webContents.getURL():'';
+ const supportedLogin=!!loginPage(active,url);
  return {id:active,branchId:branches.current().id,branchName:branches.current().name,
   address:t?.address||recentPages.get(pageKey(active))||branches.home(active),
   loading:!!t?.loading,error:t?.error||'',canBack:t?.view.webContents.navigationHistory.canGoBack()||false,
+  loginRequired:requiresLogin(active,url),supportedLogin,savedLogin:supportedLogin&&loginMemory.has(t.partition),
   parked:!t,parkedReason:!t?parkedReason:''};
 }
 const branchState=()=>({...branches.snapshot(),browser:browserState()});
@@ -222,9 +238,6 @@ function browserIssue(contents,kind,raw,code){
  const last=t.issues.at(-1);
  if(last&&last.kind===kind&&last.host===host&&last.code===code){last.count++;last.at=new Date().toISOString();return}
  t.issues.push({at:new Date().toISOString(),kind,host,code,count:1});if(t.issues.length>80)t.issues.shift();
-}
-async function saveSessions(sessions){
- await Promise.all([...sessions].map(async ses=>{ses.flushStorageData();await ses.cookies.flushStore()}));
 }
 const pageKey=platform=>branches.current().id+'/'+platform;
 function rememberPage(platform,raw){
@@ -238,21 +251,20 @@ function rememberPage(platform,raw){
  recentPages.set(pageKey(platform.id),value);
  try{fs.writeFileSync(path.join(app.getPath('userData'),'平台页面.json'),JSON.stringify([...recentPages]),'utf8')}catch{}
 }
-function releaseTab(id){
+async function releaseTab(id,checkpoint=true){
  const t=views.get(id);
- if(!t)return Promise.resolve();
+ if(!t)return;
+ if(id===active)loginAssistant.reset();
  views.delete(id);
  const wc=t.view.webContents;
  if(merchantPointerSource===wc)watchMerchantPointer();
  win.contentView.removeChildView(t.view);
- if(wc.isDestroyed())return Promise.resolve();
- const saved=saveSessions([wc.session]);
- sessionWrites.add(saved);
- const finished=()=>sessionWrites.delete(saved);
- void saved.then(finished,finished);
- wc.stop();
- wc.close();
- return saved;
+ if(!wc.isDestroyed()){
+  wc.stop();
+  wc.close();
+  if(!wc.isDestroyed())await deadline(new Promise(resolve=>wc.once('destroyed',resolve)),4000);
+ }
+ if(checkpoint)await sessionCheckpoints.flush(t.session);
 }
 function releaseActivePage(message){
  stopOrders(message);
@@ -324,12 +336,12 @@ function checkBrowserResources(now=Date.now(),metrics){
 const memoryEventFile=()=>path.join(app.getPath('userData'),'网页内存事件.json');
 async function openPlatform(id){
  const p=platforms.find(p=>p.id===id);if(!p)throw Error('请选择有效的平台。');
- if(active!==p.id)stopOrders();
+ if(active!==p.id){stopOrders();loginAssistant.reset()}
  active=p.id;parkedReason='';
  const existed=source(p),t=tab(p);
  const home=branches.home(p.id);
  if(!existed){
-  const target=qa&&p.id==='jd'?(process.env.DELIVERY_BATCH_QA==='1'?home:fixtureOrigin):
+  const target=qa&&!loginQA&&p.id==='jd'?(process.env.DELIVERY_BATCH_QA==='1'?home:fixtureOrigin):
    qa&&p.id==='meituan'&&(process.env.DELIVERY_ORDER_QA==='1'||process.env.DELIVERY_MEMORY_QA==='1'||process.env.DELIVERY_BATCH_QA==='1')?home.replace('https://waimaie.meituan.com/','https://fixture.waimaie.meituan.com/'):
    recentPages.get(pageKey(id))||home;
   load(t,target);
@@ -352,6 +364,7 @@ async function switchBranch(args,adding=false){
  if(!adding&&branches.current().id===args.id)return branchState();
  branchSwitch=true;
  try{
+  loginAssistant.reset();
   stopOrders();
   batchJob?.cancel('切换门店，已停止本次一键采集。');
   await batchJob?.completion;
@@ -388,10 +401,13 @@ function layout(){
  }
  // The embedded merchant view can receive the pointer before the shell receives a leave event.
  watchMerchantPointer(pointerSource);
+ loginAssistant.layout();
 }
 function tab(p){
  if(source(p))return source(p);
  const partition=branches.partition(p.id),ses=session.fromPartition(partition);
+ sessionCheckpoints.track(ses);
+ loginAssistant.register(ses);
  if(p.id==='taobao')ses.setUserAgent(compatibleUserAgent(app.userAgentFallback,app.getName(),app.getVersion()),'zh-CN,zh,en-US,en');
  ses.setPermissionCheckHandler((contents,permission,origin,details)=>{
   const allow=allowedStorage(p,contents&&!contents.isDestroyed()?contents.getURL():'',details.requestingUrl||origin,permission);
@@ -412,7 +428,7 @@ function tab(p){
  const [windowWidth,windowHeight]=win.getContentSize();
  view.setBounds({x:0,y:0,width:Math.max(1000,windowWidth-260),height:Math.max(650,windowHeight-180)});
  view.setVisible(false);win.contentView.addChildView(view);
- const wc=view.webContents,t={view,platform:p,revision:0,address:branches.home(p.id),loading:false,domReady:false,error:'',issues:[],overLimitSince:null};
+ const wc=view.webContents,t={view,platform:p,partition,session:ses,revision:0,address:branches.home(p.id),loading:false,domReady:false,error:'',issues:[],overLimitSince:null};
  views.set(p.id,t);
  if(p.id==='taobao'){
   const configure=frame=>{
@@ -441,15 +457,24 @@ function tab(p){
  wc.setWindowOpenHandler(({url})=>{
   if(safeUrl(url,p))setImmediate(()=>{if(source(p)===t)load(t,url)});return {action:'deny'};
  });
- wc.on('did-start-navigation',event=>{if(event.isMainFrame&&!event.isSameDocument){t.revision++;t.domReady=false;t.loading=true;t.error='';publish()}});
+ wc.on('did-start-navigation',event=>{
+  if(event.isMainFrame&&!event.isSameDocument){
+   if(active===p.id)loginAssistant.dismiss();
+   t.revision++;t.domReady=false;t.loading=true;t.error='';publish();
+  }
+ });
  wc.on('did-start-loading',()=>{t.loading=!t.domReady&&wc.isLoadingMainFrame();if(t.loading)t.error='';publish()});
  // Background telemetry and long-lived requests must not lock an already rendered document.
- wc.on('dom-ready',()=>{t.domReady=true;t.loading=false;t.error='';publish()});
+ wc.on('dom-ready',()=>{t.domReady=true;t.loading=false;t.error='';sessionCheckpoints.schedule(ses);publish();void loginAssistant.verifyDestination(t);void loginAssistant.fillDefault(t)});
  wc.on('did-stop-loading',()=>{t.loading=false;publish()});
  const navigated=(_event,url)=>{
   if(source(p)!==t)return;
   const u=safeUrl(url,p);t.address=u?u.origin+u.pathname:'';t.revision++;
+  if(active===p.id&&requiresLogin(p.id,url))stopOrders(loginMessage);
+  if(active===p.id)loginAssistant.dismiss();
   rememberPage(p,url);publish();
+  void loginAssistant.verifyDestination(t);
+  void loginAssistant.fillDefault(t);
  };
  wc.on('did-navigate',navigated);wc.on('did-navigate-in-page',(e,u,isMain)=>{if(isMain)navigated(e,u)});
  wc.on('did-fail-load',(_e,code,_desc,url,isMain)=>{if(code!==-3)browserIssue(wc,'load',url,code);if(isMain&&code!==-3){t.loading=false;t.error='页面未能打开（'+code+'）。请检查网络或粘贴平台的商家后台网址。';publish()}});
@@ -470,8 +495,9 @@ function tab(p){
    browserIssue(current.view.webContents,'request',details.url,details.error);
   });
  }
- wc.on('render-process-gone',()=>{t.domReady=false;t.loading=false;t.revision++;t.error='页面已停止响应，请点刷新重试。';publish()});
- if(qa&&p.id==='jd'&&!fixtureSessions.has(ses))ses.protocol.handle('https',req=>{
+ wc.on('render-process-gone',()=>{if(active===p.id)loginAssistant.reset();t.domReady=false;t.loading=false;t.revision++;t.error='页面已停止响应，请点刷新重试。';publish()});
+ if(loginQA&&!fixtureSessions.has(ses))ses.protocol.handle('https',req=>require('./login-smoke.cjs').response(p.id,req.url));
+ if(qa&&!loginQA&&p.id==='jd'&&!fixtureSessions.has(ses))ses.protocol.handle('https',req=>{
   if(process.env.DELIVERY_BATCH_QA==='1')return require('./batch-smoke.cjs').response(p.id,req.url);
   if(process.env.DELIVERY_JD_QA==='1'||process.env.DELIVERY_BATCH_QA==='1')return require('./jd-smoke.cjs').response(req.url);
   if(new URL(req.url).origin===fixtureOrigin)return new Response(require('./smoke.cjs').fixture,{headers:{'Content-Type':'text/html; charset=utf-8'}});
@@ -484,7 +510,7 @@ function tab(p){
   }
   return net.fetch(req,{bypassCustomProtocolHandlers:true});
  });
- if(qa&&p.id==='taobao'&&!fixtureSessions.has(ses))ses.protocol.handle('https',req=>process.env.DELIVERY_BATCH_QA==='1'?require('./batch-smoke.cjs').response(p.id,req.url):require(process.env.DELIVERY_TAOBAO_QA==='1'?'./taobao-smoke.cjs':'./browser-smoke.cjs').response(req.url));
+ if(qa&&!loginQA&&p.id==='taobao'&&!fixtureSessions.has(ses))ses.protocol.handle('https',req=>process.env.DELIVERY_BATCH_QA==='1'?require('./batch-smoke.cjs').response(p.id,req.url):require(process.env.DELIVERY_TAOBAO_QA==='1'?'./taobao-smoke.cjs':'./browser-smoke.cjs').response(req.url));
  fixtureSessions.add(ses);return t;
 }
 function load(t,url){
@@ -504,7 +530,7 @@ async function collectBatchPlatform(row,job,progress){
    guard();if(wc.isDestroyed())throw Error('平台网页已关闭，请重新采集。');
    if(t.error&&!t.loading)throw Error(t.error);
    if(row.platform==='jd'&&jdVerification(wc.getURL()))throw Error(jdVerificationMessage);
-   if(/(?:^https:\/\/(?:login|passport|epassport)\.|\/login(?:[/?#]|$))/.test(wc.getURL()))throw Error('登录已失效，请先在该平台登录当前门店后重试。');
+   if(requiresLogin(row.platform,wc.getURL()))throw Error(loginMessage);
    if(t.domReady&&!t.loading){
     const frames=wc.mainFrame.framesInSubtree.filter(f=>{const url=safeUrl(f.url,t.platform);return url&&!/imChat|\/\/im\./i.test(f.url)&&(row.platform==='jd'?url.hostname==='store.jddj.com':row.platform==='taobao'?/(?:^|\.)ele\.me$/.test(url.hostname):/(?:^|\.)meituan\.com$/.test(url.hostname))}).slice(0,10).sort((a,b)=>Number(b!==wc.mainFrame)-Number(a!==wc.mainFrame));
     const hasMeituanOrders=row.platform==='meituan'&&frames.some(f=>f!==wc.mainFrame&&new URL(f.url).pathname==='/new_fe/orderbusiness');
@@ -544,15 +570,65 @@ function startBatch(args){
  if(!validDay(args.day)||args.day>dayCN())throw Error('请选择有效的单日日期。');
  const shops=Object.fromEntries(platforms.map(({id})=>[id,String(args.shops?.[id]||branches.current().shops[id]||'').trim()]));
  if(Object.values(shops).some(name=>!validShop(name)))throw Error('请填写三个平台网页顶部的完整店名。');
+ loginAssistant.reset();
  stopOrders();
  batchJob=new PlatformBatch({branchId:branches.current().id,day:args.day,shops,collect:collectBatchPlatform,notify:batchPublish,
   finish:async()=>{layout()}});
  batchJob.completion=batchJob.run();return batchJob.snapshot();
 }
+async function loginAction(action,args){
+ const p=platforms.find(p=>p.id===args.platform),branch=branches.current();
+ const sameBranch=()=>!closing&&!branchSwitch&&branches.current().id===args.branchId;
+ if(!p||!sameBranch())throw Error('请先选择要操作的门店和平台。');
+ const partition=branches.partition(p.id);
+ if(action==='login:forget'){
+  const account=args.id?loginMemory.choices(partition).find(r=>r.id===args.id):null;
+  if(args.id&&!account)throw Error('这组账号已移除。');
+  const label=account?`${p.name}账号「${account.account}」`:`${p.name}的本机账号记录`;
+  const confirmed=loginQA||!(await dialog.showMessageBox(win,{type:'question',title:'移除已记住的账号',
+   message:`移除「${branch.name}」的${label}？`,detail:'平台网页会保留当前登录状态。',
+   buttons:['移除','取消'],defaultId:1,cancelId:1,noLink:true})).response;
+  if(!confirmed)return false;
+  if(!sameBranch())throw Error('门店已切换，请重新操作。');
+  loginAssistant.reset();loginMemory.forget(partition,args.id);publish();return true;
+ }
+ const t=source(p),wc=t?.view.webContents;
+ const page=wc&&!wc.isDestroyed()?loginPage(p.id,wc.getURL()):null,revision=t?.revision;
+ const verify=()=>{
+  if(!page||!sameBranch()||batchRunning()||active!==p.id||source(p)!==t||t.partition!==partition||t.revision!==revision||wc.isDestroyed()||wc.getURL()!==page.href||!t.view.getVisible()){
+   throw Error('请打开当前门店的官方账号密码登录页，再使用账号记忆。');
+  }
+ };
+ verify();
+ const run=(mode,credentials)=>deadline(wc.executeJavaScriptInIsolatedWorld(1002,[{code:loginScript(page,mode,credentials)}]),4000)
+  .catch(()=>{throw Error('无法读取登录表单，请确认网页已加载，再试一次。')});
+ if(action==='login:fill'){
+  const applied=await run('fill',loginMemory.load(partition,page.origin));
+  verify();
+  if(!applied)throw Error('请在平台切换到账号密码登录，再点「填入已记住账号」。');
+  return true;
+ }
+ if(!await run('ready'))throw Error('请先在网页登录表单填写账号和密码，再点保存。');
+ verify();
+ const confirmed=loginQA||!(await dialog.showMessageBox(win,{type:'question',title:'记住账号密码',
+  message:`在本机记住「${branch.name}」的${p.name}账号密码？`,detail:'已保存的账号可在此平台登录时填入，密码由当前 Windows 用户加密保存。',
+  buttons:['记住','取消'],defaultId:1,cancelId:1,noLink:true})).response;
+ if(!confirmed)return false;
+ verify();
+ const credentials=await run('read');
+ verify();
+ loginMemory.save(partition,page.origin,credentials);publish();return true;
+}
 async function handle(action,args){
  if(closing)throw Error('软件正在保存登录状态并退出，请稍候。');
  if(batchRunning()&&['platform','navigate','home','back','reload','orders:start','branches:rename'].includes(action))throw Error('一键采集正在运行，请先点「停止一键采集」再操作平台网页。');
  switch(action){
+  case 'login:list':return platforms.map(p=>{
+   const partition=branches.partition(p.id);
+   try{const accounts=loginMemory.choices(partition);return {id:p.id,saved:accounts.length>0,accounts}}
+   catch{return {id:p.id,saved:true,accounts:[],unreadable:true}}
+  });
+  case 'login:save':case 'login:fill':case 'login:forget':return loginAction(action,args);
   case 'batch:start':return startBatch(args);
   case 'batch:state':return batchJob?.snapshot()||{status:'idle',rows:[]};
   case 'batch:stop':batchJob?.cancel();stopOrders();return true;
@@ -572,7 +648,8 @@ async function handle(action,args){
    const taobao=views.get('taobao');
    const result={version:app.getVersion(),chromium:process.versions.chrome,platform:active,
     loadingMainFrame:t?.view.webContents.isLoadingMainFrame()||false,documentReady:!!t?.domReady,
-     collectionBlocked:!t||t.loading||!!t.error,issues:structuredClone(t?.issues||[]),
+     collectionBlocked:!t||t.loading||!!t.error||requiresLogin(active,t.view.webContents.getURL()),issues:structuredClone(t?.issues||[]),
+     loginRequired:!!t&&requiresLogin(active,t.view.webContents.getURL()),sessionCheckpoint:sessionCheckpoints.status(t?.session),
      taobaoReporting:taobao?{...taobao.reporting.snapshot(),backgroundPaused:!!taobao.backgroundPause?.paused}:null,...resourceSnapshot(),lastMemoryRelease,
      orderCollection:platforms.map(({id:platform})=>{
       const store=branches.current().shops[platform],day=watchStatus.day||dayCN(),db=dbFor(platform);
@@ -596,6 +673,7 @@ async function handle(action,args){
   }
   case 'navigate':case 'home':case 'back':case 'reload':{
    if(branchSwitch||!active)throw Error('请先打开平台。');
+   loginAssistant.reset();
    const previous=views.get(active);
    if(!previous){
     if(action==='back')return false;
@@ -700,28 +778,43 @@ async function boot(){
  for(const name of ['美团外卖','淘宝闪购','京东外卖'])fs.mkdirSync(path.join(app.getPath('userData'),'订单表',name),{recursive:true});
  orderDb=new Orders(orderFile());
  branches=new Branches(path.join(app.getPath('userData'),'门店配置.json'),orderDb.stores()[0]||'');
+ loginMemory=new LoginMemory(path.join(app.getPath('userData'),'本机登录记忆'),safeStorage);
  try{for(const [key,url] of JSON.parse(fs.readFileSync(path.join(app.getPath('userData'),'平台页面.json'),'utf8'))){const id=key.split('/').at(-1),p=platforms.find(p=>p.id===id);if(p&&safeUrl(url,p)&&branches.data.branches.some(b=>key===b.id+'/'+id))recentPages.set(key,url)}}catch{}
- win=new BrowserWindow({width:1440,height:940,minWidth:1000,minHeight:650,title:'外卖平台监控',icon:path.join(__dirname,'icon.png'),show:!qa,backgroundColor:'#17181c',webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,sandbox:true,nodeIntegration:false,offscreen:Boolean(qa)}});
+ const loginScreenshots=loginQA&&process.env.DELIVERY_LOGIN_SCREENSHOTS==='1';
+ win=new BrowserWindow({width:1440,height:940,minWidth:1000,minHeight:650,title:loginScreenshots?'外卖平台监控 · 账号记忆演示':'外卖平台监控',icon:path.join(__dirname,'icon.png'),show:!qa,backgroundColor:'#17181c',webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,sandbox:true,nodeIntegration:false,offscreen:Boolean(qa&&!loginScreenshots)}});
+ loginAssistant=new LoginAssistant({win,ipc:ipcMain,memory:loginMemory,onSaved:publish,
+  source:contents=>[...views.values()].find(t=>t.view.webContents===contents),
+  context:()=>{
+   const tab=views.get(active);
+   if(closing||branchSwitch||batchRunning()||!tab?.view.getVisible()||tab.view.webContents.isDestroyed())return null;
+   const branch=branches.current();return {tab,branchId:branch.id,branchName:branch.name};
+  }
+ });
  win.setMenu(null);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());
  win.on('close',event=>{
   if(closeReady)return;
   event.preventDefault();if(closing)return;
-  closing=true;stopOrders();
+  closing=true;loginAssistant.reset();stopOrders();
   batchJob?.cancel();
-  const sessions=new Set([...views.values()].filter(t=>!t.view.webContents.isDestroyed()).map(t=>t.view.webContents.session));
-  void Promise.all([...sessionWrites,saveSessions(sessions),batchJob?.completion]).then(()=>{closeReady=true;win.close()}).catch(e=>{
-   closing=false;dialog.showErrorBox('登录状态保存失败','请检查磁盘空间后重试退出。'+e.message);
+  void (async()=>{
+   await batchJob?.completion;
+   await Promise.all([...views.keys()].map(id=>releaseTab(id,false)));
+   await sessionCheckpoints.flushAll();
+   closeReady=true;win.close();
+  })().catch(()=>{
+   closing=false;publish();dialog.showErrorBox('登录状态保存失败','请检查磁盘空间后重试退出。');
   });
  });
  for(const event of ['resize','minimize','restore'])win.on(event,layout);
- win.on('closed',()=>{watch?.stop();clearInterval(resourceTimer);clearTimeout(exportTimer);for(const t of views.values())if(!t.view.webContents.isDestroyed())t.view.webContents.close();views.clear();for(const db of externalOrderDbs.values())db.close();for(const book of costBooks.values())book.close();orderDb.close()});
+ win.on('closed',()=>{loginAssistant.destroy();watch?.stop();clearInterval(resourceTimer);clearTimeout(exportTimer);for(const t of views.values())if(!t.view.webContents.isDestroyed())t.view.webContents.close();views.clear();for(const db of externalOrderDbs.values())db.close();for(const book of costBooks.values())book.close();orderDb.close()});
  ipcMain.handle('delivery:call',async(event,action,args={})=>{
   if(win.isDestroyed()||event.sender!==win.webContents||event.senderFrame?.url!==entry)return {ok:false,error:'无效的请求来源。'};
   try{return {ok:true,data:await handle(action,args||{})}}catch(e){return {ok:false,error:e.message}}
  });
  await win.loadFile(index);
  if(!qa)resourceTimer=setInterval(()=>checkBrowserResources(),5000);
- if(qa&&process.env.DELIVERY_BRAND_QA==='1')await require('./brand-smoke.cjs').run({win,qa,handle,dbFor,branches});
+ if(loginQA)await require('./login-smoke.cjs').run({win,qa,handle,views,loginAssistant,loginScreenshots});
+ else if(qa&&process.env.DELIVERY_BRAND_QA==='1')await require('./brand-smoke.cjs').run({win,qa,handle,dbFor,branches});
  else if(qa&&process.env.DELIVERY_BUNDLE_QA==='1')await require('./bundle-smoke.cjs').run({win,qa,handle,views});
  else if(qa&&process.env.DELIVERY_RECOVERY_QA==='1')await require('./recovery-smoke.cjs').run({win,qa,handle,views});
  else if(qa&&process.env.DELIVERY_BATCH_QA==='1')await require('./batch-smoke.cjs').run({win,qa,handle,views});

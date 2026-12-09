@@ -6,11 +6,11 @@ test('branch partitions stay separate across shops and platforms and survive ren
  try{
   const file=path.join(folder,'门店配置.json'),branches=new Branches(file,'默认门店');
   assert.equal(branches.partition('meituan'),'persist:delivery-monitor-meituan');
-  assert.equal(branches.home('taobao'),'https://shop.ele.me/');
+  assert.equal(branches.home('taobao'),'https://melody.shop.ele.me/');
   branches.add('二分店');
   const second=branches.current().id,partition=branches.partition('meituan');
   assert.notEqual(partition,'persist:delivery-monitor-meituan');
-  assert.equal(branches.home('taobao'),'https://shop.ele.me/','other shops must use their own authenticated entry');
+  assert.equal(branches.home('taobao'),'https://melody.shop.ele.me/','other shops must use the shop-neutral merchant entry');
   assert.notEqual(partition,branches.partition('taobao'));
   branches.bindShop('meituan','二分店完整后台名称');
   assert.throws(()=>branches.bindShop('meituan','其他门店'),/对应门店/);

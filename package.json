@@ -1,13 +1,14 @@
 {
   "name": "delivery-platform-monitor",
-  "version": "0.3.16",
+  "version": "0.3.18",
   "private": true,
   "description": "外卖订单采集与经营数据工作台",
   "main": "delivery/main.cjs",
   "scripts": {
     "start": "electron .",
     "test": "node --test delivery-tests/*.test.cjs",
-    "package": "electron-builder --win --x64 --dir && node scripts/brand-launcher.cjs"
+    "package": "electron-builder --win --x64 --dir --publish never && node scripts/brand-launcher.cjs",
+    "installer:win": "npm run package && electron-builder --win nsis --x64 --prepackaged release/win-unpacked --publish never"
   },
   "dependencies": {
     "jszip": "3.10.2",
@@ -28,8 +29,11 @@
       "output": "release"
     },
     "files": [
-      "delivery/**/*",
-      "package.json"
+      "delivery/*.{cjs,css,html,js}",
+      "delivery/icon.ico",
+      "delivery/icon.png",
+      "package.json",
+      "THIRD_PARTY_NOTICES.md"
     ],
     "win": {
       "signExecutable": false,
@@ -37,7 +41,19 @@
       "icon": "delivery/icon.ico"
     },
     "asar": true,
-    "electronDist": "node_modules/electron/dist"
+    "electronDist": "node_modules/electron/dist",
+    "nsis": {
+      "artifactName": "${name}-${version}-win-${arch}-setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "runAfterFinish": false,
+      "installerLanguages": [
+        "zh_CN"
+      ],
+      "language": "2052"
+    }
   },
   "author": "Delivery Platform Monitor",
   "engines": {

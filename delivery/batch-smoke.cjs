@@ -16,7 +16,7 @@ async function response(platform,raw){
   return new Response(fixture,{headers:{'Content-Type':'text/html; charset=utf-8'}});
  }
  if(u.pathname==='/app/processing/all')return new Response('<!doctype html><html><body><button onclick="top.unsafeBatchNav=(top.unsafeBatchNav||0)+1">订单管理</button></body></html>',{headers:{'Content-Type':'text/html; charset=utf-8'}});
- if(u.origin==='https://shop.ele.me')return Response.redirect('https://melody.shop.ele.me/app/shop/0000000000/order__querying');
+ if(u.origin==='https://melody.shop.ele.me'&&u.pathname==='/')return Response.redirect('https://melody.shop.ele.me/app/shop/0000000000/order__querying');
  const original=await require('./taobao-smoke.cjs').response(raw);
  if(['/orders.js','/app/query'].includes(u.pathname))return original;
  return new Response((await original.text()).replace('</header>','</header>'+filters()+'<iframe src="https://melody.shop.ele.me/app/processing/all"></iframe>'),{headers:{'Content-Type':'text/html; charset=utf-8'}});

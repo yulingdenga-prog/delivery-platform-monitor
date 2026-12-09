@@ -59,4 +59,11 @@ select{font:inherit;color:var(--text);background:var(--field);border:1px solid v
 .browser-top button,.browser-tools button,#batch-progress-stop{padding:5px 8px;font-size:12px}
 .browser-tools,#browser-state,#batch-progress{margin:6px 0 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
 .browser-tools summary{cursor:pointer}
+#login-tools > button{display:block;margin-top:5px}
+#saved-logins{display:grid;gap:6px;margin:12px 0 0;padding:0;list-style:none}
+#saved-logins li{display:flex;align-items:center;gap:12px;min-height:34px}
+#saved-logins li strong{min-width:70px}
+#saved-logins li span{color:var(--muted)}
+#saved-logins .saved-account{max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#saved-logins li button{padding:4px 10px}
 #batch-progress-stop{margin-top:4px}

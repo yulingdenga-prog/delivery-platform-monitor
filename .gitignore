@@ -9,6 +9,9 @@
 /delivery/*
 !/delivery/*.cjs
 !/delivery/index.html
+!/delivery/login-popup.html
+!/delivery/login-popup.css
+!/delivery/login-popup.js
 !/delivery/style.css
 !/delivery/ui.js
 !/delivery/icon.png
@@ -30,11 +33,16 @@
 **/auth.json
 **/credentials.json
 **/Cookies*
+**/Local State
 **/Login Data*
 **/Local Storage/
 **/Session Storage/
 **/IndexedDB/
 **/Partitions/
+**/本机登录记忆/
+**/门店配置.json
+**/平台页面.json
+**/*.bin
 **/*.sqlite*
 **/*.db
 **/*.db-*
